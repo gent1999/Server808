@@ -30,11 +30,19 @@ import searchRoutes from "./routes/search.js";
 import authMiddleware from "./middleware/auth.js";
 import handleStripeWebhook from "./routes/stripeWebhook.js";
 import { ALLOWED_ORIGINS } from "./config/siteOrigins.js";
+import { trustProxySetting } from "./config/trustProxy.js";
+import { createHealthHandler } from "./routes/health.js";
+import pool from "./config/db.js";
 
 dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+
+// Behind Cloudflare Tunnel on the Dell, TRUST_PROXY=1 makes req.ip the real
+// visitor (per-IP rate limits). Unset on Vercel = unchanged. config/trustProxy.js
+const trustProxy = trustProxySetting();
+if (trustProxy !== null) app.set('trust proxy', trustProxy);
 
 // ── CORS ─────────────────────────────────────────────────────────────────────
 // Only our own frontends are allowed to call this API from a browser.
@@ -123,6 +131,18 @@ const geniusLimiter = rateLimit({
 // verification, so it must be registered before the global JSON parser
 // below and is deliberately exempt from the general rate limiter.
 app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), handleStripeWebhook);
+
+// Read-only health check (container healthcheck / cutover probes). Registered
+// before the general limiter so frequent probes never use up a visitor budget;
+// it has its own per-IP limit so it can't be used to flood the database.
+const healthLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many requests.' },
+});
+app.get('/api/health', healthLimiter, createHealthHandler({ db: pool }));
 
 app.use(generalLimiter);
 

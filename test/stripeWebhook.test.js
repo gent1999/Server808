@@ -226,7 +226,7 @@ describe('HTTP webhook endpoint with real Stripe signature verification (Server8
 describe('pg webhook store against a throwaway database', { skip: !TEST_DB && 'TEST_DATABASE_URL not set' }, () => {
   let pool; let store; const ids = {}; const notified = [];
   before(async () => {
-    if (!/@(localhost|127\.0\.0\.1|ah-webhook-testdb)[:/]/.test(TEST_DB)) throw new Error('TEST_DATABASE_URL must point at a local throwaway database');
+    if (!/@(localhost|127\.0\.0\.1|ah-webhook-testdb|s808-testdb)[:/]/.test(TEST_DB)) throw new Error('TEST_DATABASE_URL must point at a local throwaway database');
     const { default: pg } = await import('pg');
     pool = new pg.Pool({ connectionString: TEST_DB, max: 6 });
     // Real schema: the music_submissions table from db.sql + its migrations.

@@ -2,6 +2,7 @@ import pool from "../config/db.js";
 import Stripe from "stripe";
 import { sendOwnerNotification, sendCustomerConfirmation } from "../utils/email.js";
 import { processStripeEvent } from "../utils/stripeWebhookCore.js";
+import { stripeWebhookMode } from "../utils/stripeWebhookMode.js";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -65,7 +66,12 @@ async function notifyCompleted(sub) {
 // a re-serialized JSON object. This is the ONLY place a submission is ever
 // marked "completed"; the client redirect back from Checkout is purely
 // cosmetic and never writes payment_status itself.
-export function createStripeWebhookHandler({ constructEvent, store, notifyCompleted: notify }) {
+//
+// STRIPE_WEBHOOK_MODE (utils/stripeWebhookMode.js): "live" (default) applies
+// events; "hold" still verifies the signature but only acknowledges valid
+// events -- no database writes, no emails -- while the Dell runs alongside the
+// old backend during migration.
+export function createStripeWebhookHandler({ constructEvent, store, notifyCompleted: notify, getMode = () => stripeWebhookMode() }) {
   return async function stripeWebhookHandler(req, res) {
     let event;
     try {
@@ -73,6 +79,12 @@ export function createStripeWebhookHandler({ constructEvent, store, notifyComple
     } catch (err) {
       console.error('Stripe webhook signature verification failed:', err.message);
       return res.status(400).send(`Webhook Error: ${err.message}`);
+    }
+
+    if (getMode() === 'hold') {
+      // IDs only -- no customer data in logs. Reconciled from the Stripe API at cutover.
+      console.warn(`Stripe webhook ${event.id} (${event.type}) HELD: not applied (STRIPE_WEBHOOK_MODE=hold)`);
+      return res.json({ received: true, held: true });
     }
 
     try {

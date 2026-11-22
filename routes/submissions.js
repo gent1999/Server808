@@ -7,6 +7,7 @@ import { sendOwnerNotification, sendCustomerConfirmation } from "../utils/email.
 import { uploadImage } from "../utils/storage.js";
 import { SITE_RETURN_PATHS } from "../config/siteOrigins.js";
 import { STRIPE_SOURCE } from "../utils/stripeWebhookCore.js";
+import { PAYMENT_INTENT_ID, checkDirectPayment, paymentAlreadyUsed, insertOncePerPayment } from "../utils/directPayment.js";
 
 const router = express.Router();
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
@@ -49,7 +50,11 @@ function getPriceId(type) {
 
 // ── Safe INSERT: tries new schema, falls back to old schema on any constraint error ──
 // This lets the endpoint work before the migration is run, and fully after.
-async function safeInsert(fields) {
+// `db` is the shared pool, or a client inside a transaction (the direct
+// paid-submission route) -- then attempt 1 runs under a SAVEPOINT so a schema
+// fallback doesn't abort the surrounding transaction.
+async function safeInsert(fields, db = pool) {
+  const inTransaction = db !== pool;
   const {
     artist_name, email, title, content,
     youtube_url, spotify_url, soundcloud_url,
@@ -61,7 +66,8 @@ async function safeInsert(fields) {
 
   // ── Attempt 1: full new-schema INSERT ────────────────────────────────────────
   try {
-    return await pool.query(
+    if (inTransaction) await db.query('SAVEPOINT safe_insert_new_schema');
+    const result = await db.query(
       `INSERT INTO music_submissions
          (artist_name, email, title, content,
           youtube_url, spotify_url, soundcloud_url,
@@ -78,9 +84,12 @@ async function safeInsert(fields) {
         submission_type, payment_amount, payment_id||null, payment_status,
       ]
     );
+    if (inTransaction) await db.query('RELEASE SAVEPOINT safe_insert_new_schema');
+    return result;
   } catch (err) {
     // 42703 = undefined column  |  23514 = check constraint  |  23502 = not_null_violation
     if (!['42703','23514','23502'].includes(err.code)) throw err;
+    if (inTransaction) await db.query('ROLLBACK TO SAVEPOINT safe_insert_new_schema');
 
     console.warn(`[submissions] Pre-migration fallback (${err.code}). Run: node run-migration.js add-submission-fields.sql`);
   }
@@ -91,7 +100,7 @@ async function safeInsert(fields) {
   // payment_id is NOT NULL in the old schema — use a sentinel for free subs
   const legacyPaymentId = payment_id || `FREE-${Date.now()}`;
 
-  return await pool.query(
+  return await db.query(
     `INSERT INTO music_submissions
        (artist_name, email, title, content,
         youtube_url, spotify_url, soundcloud_url,
@@ -128,7 +137,9 @@ router.post(
         currency: "usd",
         automatic_payment_methods: { enabled: true },
         receipt_email: email,
-        metadata: { artist_name, email, submission_type },
+        // source lets /submit (and the webhook) tell our PaymentIntents apart
+        // from ServerHeat's on the shared Stripe account.
+        metadata: { artist_name, email, submission_type, source: STRIPE_SOURCE },
       });
       res.json({ clientSecret: paymentIntent.client_secret, paymentIntentId: paymentIntent.id });
     } catch (error) {
@@ -294,17 +305,20 @@ router.post(
 );
 
 // ── @route POST /api/submissions/submit (paid) ────────────────────────────────
-router.post(
-  "/submit",
-  UPLOAD_FIELDS,
-  [
-    body("artist_name").trim().notEmpty().withMessage("Artist name is required"),
-    body("email").isEmail().withMessage("Valid email is required"),
-    body("title").trim().notEmpty().withMessage("Title is required"),
-    body("payment_id").trim().notEmpty().withMessage("Payment ID is required"),
-    body("submission_type").isIn(PAID_TYPES).withMessage("Invalid submission type"),
-  ],
-  async (req, res) => {
+// The on-page PaymentElement flow (Cry808 Genius submissions). The
+// PaymentIntent must be one /create-payment-intent made for this submission
+// type, amount and e-mail, and each PaymentIntent creates at most one
+// submission -- see utils/directPayment.js.
+export function createDirectSubmitHandler({
+  retrievePaymentIntent,
+  db,
+  upload = uploadImage,
+  insert = safeInsert,
+  notifyOwner = sendOwnerNotification,
+  notifyCustomer = sendCustomerConfirmation,
+  amountFor = getAmount,
+}) {
+  return async function directSubmit(req, res) {
     const errors = validationResult(req);
     if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
 
@@ -316,15 +330,41 @@ router.post(
       genius_song_url, genius_lyrics,
     } = req.body;
 
+    const unverified = () => res.status(400).json({ message: "Payment could not be verified for this submission." });
+    if (!PAYMENT_INTENT_ID.test(String(payment_id))) return unverified();
+
     try {
-      const paymentIntent = await stripe.paymentIntents.retrieve(payment_id);
-      if (paymentIntent.status !== 'succeeded') {
+      let paymentIntent;
+      try {
+        paymentIntent = await retrievePaymentIntent(payment_id);
+      } catch (err) {
+        if (err?.type === 'StripeInvalidRequestError') {
+          console.warn(`[submissions] direct payment ${payment_id} rejected: not_found`);
+          return unverified();
+        }
+        throw err;
+      }
+      // Unchanged response for the common "not paid yet" case.
+      if (paymentIntent?.object === 'payment_intent' && paymentIntent.status !== 'succeeded') {
         return res.status(400).json({ message: "Payment not completed" });
       }
+      const reason = checkDirectPayment(paymentIntent, {
+        submissionType: submission_type,
+        email,
+        expectedAmount: amountFor(submission_type),
+      });
+      if (reason) {
+        console.warn(`[submissions] direct payment ${payment_id} rejected: ${reason}`); // IDs only
+        return unverified();
+      }
+
+      const alreadyUsed = () => res.status(409).json({ message: "This payment has already been used for a submission." });
+      // Cheap check first, so a replay doesn't upload files for nothing.
+      if (await paymentAlreadyUsed(db, payment_id)) return alreadyUsed();
 
       let imageUrl = null;
       if (req.files?.image?.[0]) {
-        imageUrl = await uploadImage(req.files.image[0].buffer, 'submissions', {
+        imageUrl = await upload(req.files.image[0].buffer, 'submissions', {
           site: 'cry808',
           filename: req.files.image[0].originalname,
           contentType: req.files.image[0].mimetype,
@@ -333,14 +373,15 @@ router.post(
 
       let documentUrl = null;
       if (req.files?.document?.[0]) {
-        documentUrl = await uploadImage(req.files.document[0].buffer, 'submissions', {
+        documentUrl = await upload(req.files.document[0].buffer, 'submissions', {
           site: 'cry808',
           filename: req.files.document[0].originalname,
           contentType: req.files.document[0].mimetype,
         });
       }
 
-      const result = await safeInsert({
+      // Authoritative once-only insert (advisory lock + re-check in one transaction).
+      const claimed = await insertOncePerPayment(db, payment_id, (client) => insert({
         artist_name, email, title, content: content||null,
         youtube_url, spotify_url, soundcloud_url,
         apple_music_url, instagram_url, genre,
@@ -348,9 +389,11 @@ router.post(
         genius_song_url: genius_song_url||null, genius_lyrics: genius_lyrics||null,
         submission_type, payment_amount: paymentIntent.amount,
         payment_id, payment_status: 'completed',
-      });
+      }, client));
+      if (!claimed.inserted) return alreadyUsed();
+      const result = claimed.result;
 
-      sendOwnerNotification({
+      notifyOwner({
         artist_name, email, title, submission_type,
         payment_amount: paymentIntent.amount, content,
         youtube_url, spotify_url, soundcloud_url,
@@ -359,7 +402,7 @@ router.post(
         genius_song_url, genius_lyrics,
       }).catch(err => console.error('Owner email error:', err));
 
-      sendCustomerConfirmation({
+      notifyCustomer({
         artist_name, email, submission_type,
         payment_amount: paymentIntent.amount,
       }).catch(err => console.error('Customer email error:', err));
@@ -372,7 +415,23 @@ router.post(
       console.error('Error saving paid submission:', error.message, error.code);
       res.status(500).json({ message: "Failed to save submission: " + error.message });
     }
-  }
+  };
+}
+
+router.post(
+  "/submit",
+  UPLOAD_FIELDS,
+  [
+    body("artist_name").trim().notEmpty().withMessage("Artist name is required"),
+    body("email").isEmail().withMessage("Valid email is required"),
+    body("title").trim().notEmpty().withMessage("Title is required"),
+    body("payment_id").trim().notEmpty().withMessage("Payment ID is required"),
+    body("submission_type").isIn(PAID_TYPES).withMessage("Invalid submission type"),
+  ],
+  createDirectSubmitHandler({
+    retrievePaymentIntent: (id) => stripe.paymentIntents.retrieve(id),
+    db: pool,
+  })
 );
 
 // ── @route GET /api/submissions ───────────────────────────────────────────────

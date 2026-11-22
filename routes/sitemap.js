@@ -1,17 +1,16 @@
 import express from 'express';
 import pg from 'pg';
 import dotenv from 'dotenv';
+import { pgSslOption } from '../config/pgSsl.js';
 
 dotenv.config();
 
 const router = express.Router();
 
-// Database connection
+// Database connection (TLS rules: config/pgSsl.js)
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: {
-    rejectUnauthorized: false
-  }
+  ssl: pgSslOption(process.env.DATABASE_URL),
 });
 
 /**
