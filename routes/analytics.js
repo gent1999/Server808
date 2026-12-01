@@ -98,9 +98,12 @@ router.get("/visitors", auth, async (req, res) => {
     }
 
     // Get current month visitors (from start of month to today)
-    const currentMonthStart = new Date();
+    // Use the GA property's calendar date, not the server's (UTC) one: in the evening of a
+    // month's last day the server is already in the next month, and GA rejects a start date
+    // after its "today" (INVALID_ARGUMENT start_date > end_date).
+    const today = todayInGaTimeZone();
+    const currentMonthStart = new Date(today);
     currentMonthStart.setDate(1);
-    const today = new Date();
 
     const [currentMonthResponse] = await analyticsDataClient.runReport({
       property: `properties/${propertyId}`,
@@ -408,6 +411,18 @@ router.get("/article-pages", auth, async (req, res) => {
 });
 
 // Helper function to format date as YYYY-MM-DD
+// Time zone of the GA properties (GA's "today" follows the property's time zone).
+const GA_TIME_ZONE = process.env.GA_TIME_ZONE || "America/New_York";
+
+// Today's calendar date in GA_TIME_ZONE, as a local Date at midnight (works with formatDate).
+function todayInGaTimeZone() {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: GA_TIME_ZONE, year: "numeric", month: "numeric", day: "numeric",
+  }).formatToParts(new Date());
+  const part = (type) => Number(parts.find((p) => p.type === type).value);
+  return new Date(part("year"), part("month") - 1, part("day"));
+}
+
 function formatDate(date) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
