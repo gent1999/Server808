@@ -256,3 +256,104 @@ export async function sendCustomerConfirmation(submissionData) {
     // Don't throw error - submission should still succeed even if email fails
   }
 }
+
+// ── Double Feature Bundle (Cry808 + ArtistHeat, one $10 payment) ──────────────
+// Sent ONCE per bundle, by this backend only, when the Stripe webhook marks the
+// Cry808 half paid (ServerHeat never emails for bundles). Everything the
+// customer typed is HTML-escaped here.
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const safeHref = (v) => (/^https?:\/\//i.test(String(v ?? '')) ? esc(v) : '');
+
+export function buildBundleOwnerEmail(sub) {
+  const links = [
+    ['Spotify', sub.spotify_url], ['YouTube', sub.youtube_url],
+    ['Apple Music', sub.apple_music_url], ['SoundCloud', sub.soundcloud_url],
+  ].filter(([, u]) => safeHref(u));
+  const card = (title, body) => `<div style="background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px;"><h3 style="color: #333; margin-top: 0;">${title}</h3>${body}</div>`;
+  return {
+    subject: `🎬 Double Feature - 2 articles needed (Cry808 + ArtistHeat) - ${String(sub.artist_name ?? '').replace(/[\r\n]+/g, ' ')}`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <div style="background: linear-gradient(135deg, #7c3aed 0%, #dc2626 100%); padding: 30px; text-align: center; color: white;">
+          <h1 style="margin: 0;">🎬 New Double Feature Bundle</h1>
+        </div>
+        <div style="padding: 30px; background: #f9f9f9;">
+          <div style="background: #fff3cd; padding: 15px; border-radius: 8px; border-left: 4px solid #ffc107; margin-bottom: 20px;">
+            <p style="margin: 0; color: #856404;"><strong>Action required: TWO articles.</strong><br>
+            1. Cry808: submission #${esc(sub.id)} (Cry808 admin -> Submissions)<br>
+            2. ArtistHeat: submission #${esc(sub.bundle_partner_id)} (ArtistHeat admin -> Submissions)</p>
+          </div>
+          ${card('Payment', `<p style="font-size: 18px; color: #28a745; font-weight: bold; margin: 0;">$10.00 paid (one Stripe payment)</p>
+            <p style="margin: 8px 0 0; color: #555;">Recorded as $5.00 Cry808 + $5.00 ArtistHeat.</p>
+            <p style="margin: 8px 0 0; font-size: 12px; color: #666;">Bundle ${esc(sub.bundle_ref)}<br>Checkout ${esc(sub.stripe_session_id)}</p>`)}
+          ${card('Artist', `<p><strong>Artist Name:</strong> ${esc(sub.artist_name)}</p><p><strong>Email:</strong> ${esc(sub.email)}</p>
+            ${sub.genre ? `<p><strong>Genre:</strong> ${esc(sub.genre)}</p>` : ''}${sub.instagram_url ? `<p><strong>Instagram:</strong> ${esc(sub.instagram_url)}</p>` : ''}`)}
+          ${card('Title', `<p style="font-size: 18px; font-weight: bold; color: #7c3aed;">${esc(sub.title)}</p>`)}
+          ${sub.content ? card('About the music', `<p style="white-space: pre-wrap; line-height: 1.6;">${esc(sub.content)}</p>`) : ''}
+          ${links.length ? card('Streaming links', links.map(([n, u]) => `<p><strong>${n}:</strong> <a href="${safeHref(u)}" style="color: #7c3aed;">${esc(u)}</a></p>`).join('')) : ''}
+          ${safeHref(sub.image_url) ? card('Artwork (shared by both articles)', `<img src="${safeHref(sub.image_url)}" alt="Artwork" style="max-width: 100%; height: auto; border-radius: 8px;" /><p><a href="${safeHref(sub.image_url)}" style="color: #7c3aed;">View full size</a></p>`) : ''}
+        </div>
+        <div style="padding: 20px; text-align: center; color: #666; font-size: 12px;"><p>Automated notification from PluggPress (Double Feature Bundle)</p></div>
+      </div>`,
+  };
+}
+
+export function buildBundleCustomerEmail(sub) {
+  return {
+    subject: `🎬 Double Feature confirmed - ${String(sub.artist_name ?? '').replace(/[\r\n]+/g, ' ')}`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <div style="background: linear-gradient(135deg, #7c3aed 0%, #dc2626 100%); padding: 30px; text-align: center; color: white;">
+          <h1 style="margin: 0;">🎉 Thank You, ${esc(sub.artist_name)}!</h1>
+        </div>
+        <div style="padding: 30px; background: #f9f9f9;">
+          <div style="background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px;">
+            <h2 style="color: #7c3aed; margin-top: 0;">Double Feature Bundle Confirmed</h2>
+            <p style="font-size: 16px; line-height: 1.6;">We received your submission for <strong>${esc(sub.title)}</strong> and your payment of <strong>$10.00</strong>.</p>
+          </div>
+          <div style="background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px;">
+            <h3 style="color: #333; margin-top: 0;">What You Purchased</h3>
+            <ul style="line-height: 1.8; margin: 0;">
+              <li>One dedicated article on <strong>Cry808</strong></li>
+              <li>One dedicated article on <strong>ArtistHeat</strong></li>
+            </ul>
+          </div>
+          <div style="background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px;">
+            <h3 style="color: #333; margin-top: 0;">What Happens Next?</h3>
+            <ul style="line-height: 1.8;">
+              <li>You're at the <strong>top of the review queue</strong> on both sites</li>
+              <li>Expect to hear from us within <strong>1–2 business days</strong></li>
+              <li>Each article is written and published separately; we'll email you as they go live</li>
+            </ul>
+          </div>
+          <div style="background: #d1ecf1; padding: 15px; border-radius: 8px; border-left: 4px solid #0c5460;">
+            <p style="margin: 0; color: #0c5460;"><strong>Questions?</strong> Reply to this email and we'll get back to you as soon as possible.</p>
+          </div>
+        </div>
+        <div style="padding: 20px; text-align: center; color: #666; font-size: 12px;">
+          <p><a href="https://pluggpress.com" style="color: #7c3aed; text-decoration: none;">PluggPress</a> · <a href="https://cry808.com" style="color: #7c3aed; text-decoration: none;">Cry808</a> · <a href="https://artistheat.com" style="color: #7c3aed; text-decoration: none;">ArtistHeat</a></p>
+        </div>
+      </div>`,
+  };
+}
+
+export async function sendBundleOwnerNotification(sub) {
+  try {
+    const { subject, html } = buildBundleOwnerEmail(sub);
+    await createTransporter().sendMail({ from: process.env.EMAIL_USER, to: process.env.OWNER_EMAIL, replyTo: sub.email, subject, html });
+    console.log(`✅ Bundle owner notification sent (submission ${sub.id})`);
+  } catch (error) {
+    console.error('❌ Error sending bundle owner notification:', error.message);
+  }
+}
+
+export async function sendBundleCustomerConfirmation(sub) {
+  try {
+    const { subject, html } = buildBundleCustomerEmail(sub);
+    await createTransporter().sendMail({ from: process.env.EMAIL_USER, to: sub.email, replyTo: process.env.OWNER_EMAIL, subject, html });
+    console.log(`✅ Bundle customer confirmation sent (submission ${sub.id})`);
+  } catch (error) {
+    console.error('❌ Error sending bundle customer confirmation:', error.message);
+  }
+}

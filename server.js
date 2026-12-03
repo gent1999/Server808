@@ -7,6 +7,7 @@ import articlesRoutes from "./routes/articles.js";
 import newsletterRoutes from "./routes/newsletter.js";
 import featuredRoutes from "./routes/featured.js";
 import submissionsRoutes from "./routes/submissions.js";
+import bundlesRoutes from "./routes/bundles.js";
 import spotifyEmbedsRoutes from "./routes/spotifyEmbeds.js";
 import settingsRoutes from "./routes/settings.js";
 import analyticsRoutes from "./routes/analytics.js";
@@ -195,6 +196,9 @@ app.use("/api/submissions", formLimiter, (req, res, next) => {
   }
   next();
 }, submissionsRoutes);
+
+// Double Feature Bundle (PluggPress): public checkout start, same per-IP form limit.
+app.use("/api/bundles", formLimiter, bundlesRoutes);
 
 // Spotify Embeds routes (public GET, protected POST/PUT/DELETE)
 app.use("/api/spotify-embeds", (req, res, next) => {

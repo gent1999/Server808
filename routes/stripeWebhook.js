@@ -1,6 +1,6 @@
 import pool from "../config/db.js";
 import Stripe from "stripe";
-import { sendOwnerNotification, sendCustomerConfirmation } from "../utils/email.js";
+import { sendOwnerNotification, sendCustomerConfirmation, sendBundleOwnerNotification, sendBundleCustomerConfirmation } from "../utils/email.js";
 import { processStripeEvent } from "../utils/stripeWebhookCore.js";
 import { stripeWebhookMode } from "../utils/stripeWebhookMode.js";
 
@@ -12,11 +12,22 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 export function createPgWebhookStore(db) {
   return {
     async find(id) {
-      const { rows } = await db.query(
-        'SELECT id, stripe_session_id, payment_status FROM music_submissions WHERE id = $1',
-        [id]
-      );
-      return rows[0] || null;
+      try {
+        const { rows } = await db.query(
+          'SELECT id, stripe_session_id, payment_status, submission_type, bundle_ref FROM music_submissions WHERE id = $1',
+          [id]
+        );
+        return rows[0] || null;
+      } catch (err) {
+        // 42703 = undefined column: add-double-feature-bundle.sql not applied
+        // yet. Single submissions keep working; no bundle row can exist.
+        if (err.code !== '42703') throw err;
+        const { rows } = await db.query(
+          'SELECT id, stripe_session_id, payment_status, submission_type FROM music_submissions WHERE id = $1',
+          [id]
+        );
+        return rows[0] ? { ...rows[0], bundle_ref: null } : null;
+      }
     },
 
     async markCompleted(match, data) {
@@ -51,9 +62,18 @@ export function createPgWebhookStore(db) {
   };
 }
 
-async function notifyCompleted(sub) {
+export async function notifyCompleted(sub) {
   // Must be awaited, not fire-and-forget -- on Vercel's serverless runtime the
   // function execution can freeze the instant the response is sent.
+  if (sub.submission_type === 'bundle') {
+    // Double Feature: the ONLY customer confirmation and the ONLY internal
+    // notification for the whole bundle (ServerHeat sends none for bundles).
+    await Promise.all([
+      sendBundleOwnerNotification({ ...sub }).catch(err => console.error('Owner email error:', err.message)),
+      sendBundleCustomerConfirmation({ ...sub }).catch(err => console.error('Customer email error:', err.message)),
+    ]);
+    return;
+  }
   await Promise.all([
     sendOwnerNotification({ ...sub }).catch(err => console.error('Owner email error:', err.message)),
     sendCustomerConfirmation({ ...sub }).catch(err => console.error('Customer email error:', err.message)),
