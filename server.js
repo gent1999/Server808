@@ -34,6 +34,10 @@ import { ALLOWED_ORIGINS } from "./config/siteOrigins.js";
 import { trustProxySetting } from "./config/trustProxy.js";
 import { createHealthHandler } from "./routes/health.js";
 import pool from "./config/db.js";
+import Stripe from "stripe";
+import { reconcileBundles } from "./scripts/reconcile-bundles.js";
+import { reconcileIntervalMinutes, startBundleReconciler } from "./utils/bundleReconciler.js";
+import { stripeWebhookMode } from "./utils/stripeWebhookMode.js";
 
 dotenv.config();
 
@@ -288,3 +292,13 @@ app.get("/api/admin/dashboard", authMiddleware, (req, res) => {
 app.listen(PORT, () => {
   console.log(`✅ Server listening on port ${PORT}`);
 });
+
+// Double Feature Bundle: optional automatic reconciliation (utils/bundleReconciler.js).
+const bundleReconcileMinutes = reconcileIntervalMinutes();
+if (bundleReconcileMinutes) {
+  startBundleReconciler({
+    minutes: bundleReconcileMinutes,
+    isHeld: () => stripeWebhookMode() === 'hold',
+    run: () => reconcileBundles({ stripe: new Stripe(process.env.STRIPE_SECRET_KEY), db: pool, apply: true, days: 3, log: () => {} }),
+  });
+}

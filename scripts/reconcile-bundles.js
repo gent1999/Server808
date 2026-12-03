@@ -18,8 +18,10 @@ import pool from "../config/db.js";
 import { processStripeEvent, STRIPE_SOURCE } from "../utils/stripeWebhookCore.js";
 import { createPgWebhookStore, notifyCompleted } from "../routes/stripeWebhook.js";
 import { BUNDLE_KIND } from "../utils/bundle.js";
+import { stripeWebhookMode } from "../utils/stripeWebhookMode.js";
 
 export async function reconcileBundles({ stripe, db, apply = false, days = 14, notify = notifyCompleted, log = console.log }) {
+  if (apply && stripeWebhookMode() === 'hold') throw new Error('STRIPE_WEBHOOK_MODE is hold: not applying anything (report mode still works)');
   const store = createPgWebhookStore(db);
   const since = Math.floor(Date.now() / 1000) - days * 86400;
   const results = [];
