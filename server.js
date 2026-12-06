@@ -23,6 +23,7 @@ import koverallsArticlesRoutes from "./routes/koveralls-articles.js";
 import geniusRoutes from "./routes/genius.js";
 import indexerRoutes from "./routes/indexer.js";
 import financeRoutes from "./routes/finance.js";
+import financeFeedRoutes from "./routes/financeFeed.js";
 import engineItemsRoutes from "./routes/engineItems.js";
 import cortexRoutes from "./routes/cortex.js";
 import neonRoutes from "./routes/neon.js";
@@ -242,6 +243,10 @@ app.use("/api/amazon-products", (req, res, next) => {
 
 // Indexer routes (protected - admin only)
 app.use("/api/indexer", authMiddleware, indexerRoutes);
+
+// Read-only finance feed for the PluggPress hub (shared-token, private network only;
+// see routes/financeFeed.js). Must come before the admin-JWT /api/finance router.
+app.use("/api/finance/feed", financeFeedRoutes);
 
 // Finance / Revenue Ops routes (protected - admin only)
 app.use("/api/finance", authMiddleware, financeRoutes);
