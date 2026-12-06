@@ -8,6 +8,7 @@ import newsletterRoutes from "./routes/newsletter.js";
 import featuredRoutes from "./routes/featured.js";
 import submissionsRoutes from "./routes/submissions.js";
 import bundlesRoutes from "./routes/bundles.js";
+import packagesRoutes from "./routes/packages.js";
 import spotifyEmbedsRoutes from "./routes/spotifyEmbeds.js";
 import settingsRoutes from "./routes/settings.js";
 import analyticsRoutes from "./routes/analytics.js";
@@ -203,6 +204,9 @@ app.use("/api/submissions", formLimiter, (req, res, next) => {
 
 // Double Feature Bundle (PluggPress): public checkout start, same per-IP form limit.
 app.use("/api/bundles", formLimiter, bundlesRoutes);
+
+// Custom submission packages (PluggPress, e.g. Cry808 Custom 1): public checkout start, same per-IP form limit.
+app.use("/api/packages", formLimiter, packagesRoutes);
 
 // Spotify Embeds routes (public GET, protected POST/PUT/DELETE)
 app.use("/api/spotify-embeds", (req, res, next) => {

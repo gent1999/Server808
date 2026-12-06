@@ -21,4 +21,4 @@ END $$;
 
 ALTER TABLE music_submissions
   ADD CONSTRAINT music_submissions_submission_type_check
-  CHECK (submission_type IN ('regular', 'featured', 'free', 'priority', 'genius', 'bundle'));  -- 'bundle': add-double-feature-bundle.sql
+  CHECK (submission_type IN ('regular', 'featured', 'free', 'priority', 'genius', 'bundle', 'custom'));  -- 'bundle': add-double-feature-bundle.sql, 'custom': add-custom-packages.sql

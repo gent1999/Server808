@@ -453,6 +453,9 @@ router.post("/:id/publish", async (req, res) => {
     if (!rows.length) return res.status(404).json({ message: "Submission not found" });
     const sub = rows[0];
     if (sub.submission_status === 'approved') return res.status(400).json({ message: "Already published" });
+    // Custom packages (e.g. Cry808 Custom 1) are written, featured and promoted
+    // manually; their form text is notes for the team, not an article body.
+    if (sub.submission_type === 'custom') return res.status(400).json({ message: "Custom package orders are published manually. Use \"Mark completed\" when done." });
 
     const article = await pool.query(
       `INSERT INTO articles (title, author, content, image_url, youtube_url, spotify_url, soundcloud_url, category, is_featured, site)

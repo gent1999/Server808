@@ -12,8 +12,8 @@
 export const SITE_RETURN_PATHS = {
   'https://cry808.com': ['/submit-music'],
   'https://www.cry808.com': ['/submit-music'],
-  'https://pluggpress.com': ['/submit-cry808', '/submit-genius', '/submit-double-feature'],
-  'https://www.pluggpress.com': ['/submit-cry808', '/submit-genius', '/submit-double-feature'],
+  'https://pluggpress.com': ['/submit-cry808', '/submit-genius', '/submit-double-feature', '/submit-cry808-custom-1'],
+  'https://www.pluggpress.com': ['/submit-cry808', '/submit-genius', '/submit-double-feature', '/submit-cry808-custom-1'],
   'https://lowkeygrid.com': ['/submit-music'],
   'https://www.lowkeygrid.com': ['/submit-music'],
   'https://2koveralls.com': ['/submit-music'],
@@ -22,7 +22,7 @@ export const SITE_RETURN_PATHS = {
   'http://localhost:5173': ['/submit-music'],
   'http://localhost:3000': ['/submit-music'],
   'http://localhost:4173': ['/submit-music'],
-  'http://localhost:5174': ['/submit-cry808', '/submit-genius', '/submit-double-feature'],
+  'http://localhost:5174': ['/submit-cry808', '/submit-genius', '/submit-double-feature', '/submit-cry808-custom-1'],
 };
 
 export const ALLOWED_ORIGINS = Object.keys(SITE_RETURN_PATHS);

@@ -1,6 +1,9 @@
 import pool from "../config/db.js";
 import Stripe from "stripe";
-import { sendOwnerNotification, sendCustomerConfirmation, sendBundleOwnerNotification, sendBundleCustomerConfirmation } from "../utils/email.js";
+import {
+  sendOwnerNotification, sendCustomerConfirmation, sendBundleOwnerNotification, sendBundleCustomerConfirmation,
+  sendPackageOwnerNotification, sendPackageCustomerConfirmation,
+} from "../utils/email.js";
 import { processStripeEvent } from "../utils/stripeWebhookCore.js";
 import { stripeWebhookMode } from "../utils/stripeWebhookMode.js";
 
@@ -12,22 +15,20 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 export function createPgWebhookStore(db) {
   return {
     async find(id) {
-      try {
-        const { rows } = await db.query(
-          'SELECT id, stripe_session_id, payment_status, submission_type, bundle_ref FROM music_submissions WHERE id = $1',
-          [id]
-        );
-        return rows[0] || null;
-      } catch (err) {
-        // 42703 = undefined column: add-double-feature-bundle.sql not applied
-        // yet. Single submissions keep working; no bundle row can exist.
-        if (err.code !== '42703') throw err;
-        const { rows } = await db.query(
-          'SELECT id, stripe_session_id, payment_status, submission_type FROM music_submissions WHERE id = $1',
-          [id]
-        );
-        return rows[0] ? { ...rows[0], bundle_ref: null } : null;
-      }
+      // SELECT * so this works with or without the optional migrations
+      // (add-double-feature-bundle.sql, add-custom-packages.sql): a column that
+      // doesn't exist yet reads as null, and no bundle/package row can exist then.
+      const { rows } = await db.query('SELECT * FROM music_submissions WHERE id = $1', [id]);
+      const r = rows[0];
+      if (!r) return null;
+      return {
+        id: r.id,
+        stripe_session_id: r.stripe_session_id ?? null,
+        payment_status: r.payment_status ?? null,
+        submission_type: r.submission_type ?? null,
+        bundle_ref: r.bundle_ref ?? null,
+        package: r.package ?? null,
+      };
     },
 
     async markCompleted(match, data) {
@@ -71,6 +72,16 @@ export async function notifyCompleted(sub) {
     await Promise.all([
       sendBundleOwnerNotification({ ...sub }).catch(err => console.error('Owner email error:', err.message)),
       sendBundleCustomerConfirmation({ ...sub }).catch(err => console.error('Customer email error:', err.message)),
+    ]);
+    return;
+  }
+  if (sub.submission_type === 'custom') {
+    // Custom package (e.g. Cry808 Custom 1): one customer confirmation + one
+    // internal notification. Runs only when the conditional UPDATE changed the
+    // row, so repeated webhook deliveries can never send them twice.
+    await Promise.all([
+      sendPackageOwnerNotification({ ...sub }).catch(err => console.error('Owner email error:', err.message)),
+      sendPackageCustomerConfirmation({ ...sub }).catch(err => console.error('Customer email error:', err.message)),
     ]);
     return;
   }

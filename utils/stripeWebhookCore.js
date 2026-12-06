@@ -15,7 +15,13 @@
 // row must be a 'bundle' submission with the same bundle_ref, and a completed
 // payment must be exactly the bundle price (amount, currency, status 'paid').
 // The row records its $5 share, not the $10 total.
+//
+// Custom package sessions (metadata.package, see utils/packages.js), e.g.
+// Cry808 Custom 1, are also created by THIS backend: the stored row must be a
+// 'custom' submission for the same package, and a completed payment must be
+// exactly that package's price (amount, currency, status 'paid').
 import { BUNDLE_KIND, BUNDLE_REF, BUNDLE_SHARE_CENTS, checkBundlePayment } from './bundle.js';
+import { ORDER_REF, PACKAGE_SUBMISSION_TYPE, checkPackagePayment, packageByKey } from './packages.js';
 
 export const STRIPE_SOURCE = 'server808';
 
@@ -24,7 +30,8 @@ const PAID_STATUSES = new Set(['paid', 'no_payment_required']);
 /**
  * @param {object} event  verified Stripe event
  * @param {{ store: { find(id: string): Promise<{id: string, stripe_session_id: string|null, payment_status: string|null,
- *                                               submission_type?: string|null, bundle_ref?: string|null}|null>,
+ *                                               submission_type?: string|null, bundle_ref?: string|null,
+ *                                               package?: string|null}|null>,
  *                    markCompleted(match: {id: string, sessionId: string, allowMissingStoredSession: boolean},
  *                                  data: {amountTotal: number, paymentIntentId: string|null}): Promise<object|null>,
  *                    markAbandoned(match: object): Promise<boolean> },
@@ -56,6 +63,18 @@ export async function processStripeEvent(event, deps) {
     if (!BUNDLE_REF.test(String(ref ?? '')) || stored.bundle_ref !== ref) return 'ignored_bundle_mismatch';
   }
 
+  // Same rule for custom packages: a package session may only touch the row
+  // created for that package, and a package row only its own package session.
+  const packageKey = session.metadata?.package;
+  const isPackage = packageKey !== undefined && packageKey !== null && packageKey !== '';
+  const pkg = isPackage ? packageByKey(packageKey) : null;
+  if (isPackage || stored.submission_type === PACKAGE_SUBMISSION_TYPE) {
+    if (!pkg || isBundle || source !== STRIPE_SOURCE || stored.submission_type !== PACKAGE_SUBMISSION_TYPE || stored.package !== pkg.key
+        || !ORDER_REF.test(String(session.metadata?.order_ref ?? '')) || stored.bundle_ref !== session.metadata.order_ref) {
+      return 'ignored_package_mismatch';
+    }
+  }
+
   const allowMissingStoredSession = stored.stripe_session_id == null && source === STRIPE_SOURCE;
   if (stored.stripe_session_id !== session.id && !allowMissingStoredSession) return 'ignored_session_mismatch';
   const match = { id, sessionId: session.id, allowMissingStoredSession };
@@ -70,9 +89,13 @@ export async function processStripeEvent(event, deps) {
     const reason = checkBundlePayment(session);
     if (reason) return reason;
   }
+  if (pkg) {
+    const reason = checkPackagePayment(session, pkg);
+    if (reason) return reason;
+  }
   if (stored.payment_status === 'completed') return 'duplicate';
   const row = await deps.store.markCompleted(match, {
-    amountTotal: isBundle ? BUNDLE_SHARE_CENTS : (session.amount_total ?? 0),
+    amountTotal: isBundle ? BUNDLE_SHARE_CENTS : pkg ? pkg.amountCents : (session.amount_total ?? 0),
     paymentIntentId: typeof session.payment_intent === 'string' ? session.payment_intent : null,
   });
   // null = another delivery of the same event got there first (concurrent retry).

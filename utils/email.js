@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { packageByKey } from './packages.js';
 
 // contact@pluggpress.com is hosted on Namecheap Private Email (mx1/mx2.privateemail.com).
 const createTransporter = () => {
@@ -355,5 +356,123 @@ export async function sendBundleCustomerConfirmation(sub) {
     console.log(`✅ Bundle customer confirmation sent (submission ${sub.id})`);
   } catch (error) {
     console.error('❌ Error sending bundle customer confirmation:', error.message);
+  }
+}
+
+// ── Custom packages (utils/packages.js), e.g. Cry808 Custom 1 ────────────────
+// Sent ONCE per order, when the Stripe webhook marks the row paid. Same
+// branding as the Cry808 emails above; everything the customer typed is
+// HTML-escaped.
+
+const packageInfo = (sub) => {
+  const pkg = packageByKey(sub.package);
+  return {
+    name: pkg?.name || 'Custom package',
+    services: pkg?.services || [],
+    amount: `$${((Number(sub.payment_amount) || pkg?.amountCents || 0) / 100).toFixed(2)}`,
+  };
+};
+
+const packageDetails = (sub) => {
+  let d = sub.package_details;
+  if (typeof d === 'string') { try { d = JSON.parse(d); } catch { d = null; } }
+  const urls = (v) => (Array.isArray(v) ? v.filter((u) => safeHref(u)) : []);
+  return { images: urls(d?.additional_images), snippets: urls(d?.snippet_links) };
+};
+
+const oneLine = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ');
+
+export function buildPackageOwnerEmail(sub) {
+  const { name, services, amount } = packageInfo(sub);
+  const { images, snippets } = packageDetails(sub);
+  const links = [
+    ['Spotify', sub.spotify_url], ['YouTube', sub.youtube_url],
+    ['Apple Music', sub.apple_music_url], ['SoundCloud', sub.soundcloud_url],
+  ].filter(([, u]) => safeHref(u));
+  const card = (title, body) => `<div style="background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px;"><h3 style="color: #333; margin-top: 0;">${title}</h3>${body}</div>`;
+  const img = (u, alt) => `<p style="margin: 0 0 12px;"><a href="${safeHref(u)}"><img src="${safeHref(u)}" alt="${alt}" style="max-width: 100%; height: auto; border-radius: 8px;" /></a></p>`;
+  return {
+    subject: `⭐ New ${name} order - ${oneLine(sub.artist_name)}`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 30px; text-align: center; color: white;">
+          <h1 style="margin: 0;">⭐ New ${esc(name)} Order</h1>
+        </div>
+        <div style="padding: 30px; background: #f9f9f9;">
+          <div style="background: #fff3cd; padding: 15px; border-radius: 8px; border-left: 4px solid #ffc107; margin-bottom: 20px;">
+            <p style="margin: 0; color: #856404;"><strong>Action required:</strong> Cry808 submission #${esc(sub.id)} (Cry808 admin -> Submissions).
+            Nothing is published automatically: write the article, set the homepage feature and do the Instagram promotion manually.</p>
+          </div>
+          ${card('Payment', `<p style="font-size: 18px; color: #28a745; font-weight: bold; margin: 0;">${amount} paid</p>
+            <p style="margin: 8px 0 0; font-size: 12px; color: #666;">Order ${esc(sub.bundle_ref)}<br>Checkout ${esc(sub.stripe_session_id)}</p>`)}
+          ${card('Included services', `<ul style="line-height: 1.8; margin: 0;">${services.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>`)}
+          ${card('Artist', `<p><strong>Artist Name:</strong> ${esc(sub.artist_name)}</p><p><strong>Email:</strong> ${esc(sub.email)}</p>
+            ${sub.instagram_url ? `<p><strong>Instagram:</strong> ${esc(sub.instagram_url)}</p>` : ''}`)}
+          ${links.length ? card('Music links', links.map(([n, u]) => `<p><strong>${n}:</strong> <a href="${safeHref(u)}" style="color: #667eea;">${esc(u)}</a></p>`).join('')) : ''}
+          ${snippets.length ? card('Music snippets', snippets.map((u) => `<p><a href="${safeHref(u)}" style="color: #667eea; word-break: break-all;">${esc(u)}</a></p>`).join('')) : ''}
+          ${sub.content ? card('Additional information / special requests', `<p style="white-space: pre-wrap; line-height: 1.6;">${esc(sub.content)}</p>`) : ''}
+          ${safeHref(sub.image_url) ? card('Cover artwork', img(sub.image_url, 'Cover artwork')) : ''}
+          ${images.length ? card(`Artist pictures (${images.length})`, images.map((u, i) => img(u, `Artist picture ${i + 1}`)).join('')) : ''}
+        </div>
+        <div style="padding: 20px; text-align: center; color: #666; font-size: 12px;"><p>Automated notification from Cry808 (${esc(name)})</p></div>
+      </div>`,
+  };
+}
+
+export function buildPackageCustomerEmail(sub) {
+  const { name, services, amount } = packageInfo(sub);
+  return {
+    subject: `🎉 ${name} confirmed - ${oneLine(sub.artist_name)}`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 30px; text-align: center; color: white;">
+          <h1 style="margin: 0;">🎉 Thank You, ${esc(sub.artist_name)}!</h1>
+        </div>
+        <div style="padding: 30px; background: #f9f9f9;">
+          <div style="background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px;">
+            <h2 style="color: #667eea; margin-top: 0;">${esc(name)} Confirmed</h2>
+            <p style="font-size: 16px; line-height: 1.6;">We received your submission and your payment of <strong>${amount}</strong> has been processed.</p>
+          </div>
+          <div style="background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px;">
+            <h3 style="color: #333; margin-top: 0;">What You Purchased: ${esc(name)}</h3>
+            <ul style="line-height: 1.8; margin: 0;">${services.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>
+          </div>
+          <div style="background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px;">
+            <h3 style="color: #333; margin-top: 0;">What Happens Next?</h3>
+            <ul style="line-height: 1.8;">
+              <li>Our team will review your music, pictures and notes</li>
+              <li>We'll reach out by email if we need anything else for your article or interview</li>
+              <li>We'll email you when your article and Instagram post are live</li>
+            </ul>
+          </div>
+          <div style="background: #d1ecf1; padding: 15px; border-radius: 8px; border-left: 4px solid #0c5460;">
+            <p style="margin: 0; color: #0c5460;"><strong>Questions?</strong> Reply to this email and we'll get back to you as soon as possible.</p>
+          </div>
+        </div>
+        <div style="padding: 20px; text-align: center; color: #666; font-size: 12px;">
+          <p>Thank you for choosing Cry808!</p>
+          <p><a href="https://cry808.com" style="color: #667eea; text-decoration: none;">Visit Cry808</a> · <a href="https://pluggpress.com" style="color: #667eea; text-decoration: none;">PluggPress</a></p>
+        </div>
+      </div>`,
+  };
+}
+
+export async function sendPackageOwnerNotification(sub) {
+  try {
+    const { subject, html } = buildPackageOwnerEmail(sub);
+    await createTransporter().sendMail({ from: process.env.EMAIL_USER, to: process.env.OWNER_EMAIL, replyTo: sub.email, subject, html });
+    console.log(`✅ Package owner notification sent (submission ${sub.id})`);
+  } catch (error) {
+    console.error('❌ Error sending package owner notification:', error.message);
+  }
+}
+
+export async function sendPackageCustomerConfirmation(sub) {
+  try {
+    const { subject, html } = buildPackageCustomerEmail(sub);
+    await createTransporter().sendMail({ from: process.env.EMAIL_USER, to: sub.email, replyTo: process.env.OWNER_EMAIL, subject, html });
+    console.log(`✅ Package customer confirmation sent (submission ${sub.id})`);
+  } catch (error) {
+    console.error('❌ Error sending package customer confirmation:', error.message);
   }
 }
