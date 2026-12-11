@@ -10,17 +10,20 @@
 // Anything else is acknowledged with 200 (so Stripe stops retrying) and
 // changes nothing. Mirrors ServerHeat's src/lib/stripeWebhookCore.ts.
 //
-// Double Feature Bundle sessions (metadata.bundle, see utils/bundle.js) are
-// created by THIS backend, so they follow the same two rules plus: the stored
-// row must be a 'bundle' submission with the same bundle_ref, and a completed
-// payment must be exactly the bundle price (amount, currency, status 'paid').
-// The row records its $5 share, not the $10 total.
+// Bundle sessions (metadata.bundle = double_feature | complete_press, see
+// utils/bundle.js) are created by THIS backend, so they follow the same two
+// rules plus: the stored row must be a 'bundle' submission with the same
+// bundle_ref, the reference must belong to that bundle kind, and a completed
+// payment must be exactly the bundle price (pre-tax subtotal for the taxed
+// Complete Press). The row records its $5 share, not the total. A Complete
+// Press row also gets its finance entry (with its share of the ONE Stripe fee)
+// in the same database statement, so it is written exactly once.
 //
 // Custom package sessions (metadata.package, see utils/packages.js), e.g.
 // Cry808 Custom 1, are also created by THIS backend: the stored row must be a
 // 'custom' submission for the same package, and a completed payment must be
 // exactly that package's price (amount, currency, status 'paid').
-import { BUNDLE_KIND, BUNDLE_REF, BUNDLE_SHARE_CENTS, checkBundlePayment } from './bundle.js';
+import { bundleByKind, checkBundlePayment, feeShareCents, refMatchesKind } from './bundle.js';
 import { ORDER_REF, PACKAGE_SUBMISSION_TYPE, checkPackagePayment, packageByKey } from './packages.js';
 
 export const STRIPE_SOURCE = 'server808';
@@ -29,6 +32,7 @@ const PAID_STATUSES = new Set(['paid', 'no_payment_required']);
 
 /**
  * @param {object} event  verified Stripe event
+ * `deps.feeCents(session)` (Complete Press only) returns the session's Stripe fee in cents.
  * @param {{ store: { find(id: string): Promise<{id: string, stripe_session_id: string|null, payment_status: string|null,
  *                                               submission_type?: string|null, bundle_ref?: string|null,
  *                                               package?: string|null}|null>,
@@ -57,10 +61,11 @@ export async function processStripeEvent(event, deps) {
   // bundle row may only be touched by its own bundle session.
   const bundle = session.metadata?.bundle;
   const isBundle = bundle !== undefined && bundle !== null && bundle !== '';
+  const bundleDef = isBundle ? bundleByKind(bundle) : null;
   if (isBundle || stored.submission_type === 'bundle') {
-    if (bundle !== BUNDLE_KIND || source !== STRIPE_SOURCE || stored.submission_type !== 'bundle') return 'ignored_bundle_mismatch';
+    if (!bundleDef || source !== STRIPE_SOURCE || stored.submission_type !== 'bundle') return 'ignored_bundle_mismatch';
     const ref = session.metadata?.bundle_ref;
-    if (!BUNDLE_REF.test(String(ref ?? '')) || stored.bundle_ref !== ref) return 'ignored_bundle_mismatch';
+    if (!refMatchesKind(ref, bundleDef) || stored.bundle_ref !== ref) return 'ignored_bundle_mismatch';
   }
 
   // Same rule for custom packages: a package session may only touch the row
@@ -86,7 +91,7 @@ export async function processStripeEvent(event, deps) {
   // checkout.session.completed
   if (!PAID_STATUSES.has(session.payment_status)) return 'ignored_unpaid';
   if (isBundle) {
-    const reason = checkBundlePayment(session);
+    const reason = checkBundlePayment(session, bundleDef);
     if (reason) return reason;
   }
   if (pkg) {
@@ -94,9 +99,17 @@ export async function processStripeEvent(event, deps) {
     if (reason) return reason;
   }
   if (stored.payment_status === 'completed') return 'duplicate';
+  // Complete Press: this business's finance entry, written with the row update.
+  // A fee lookup failure throws -> HTTP 500 -> Stripe retries (nothing changed yet).
+  let finance = null;
+  if (bundleDef?.financeEntry) {
+    const fee = feeShareCents(await deps.feeCents(session), 'cry808');
+    finance = { grossCents: bundleDef.shareCents, feeCents: fee, bundleName: bundleDef.name, totalCents: bundleDef.priceCents, taxCents: Number(session.total_details?.amount_tax ?? 0) };
+  }
   const row = await deps.store.markCompleted(match, {
-    amountTotal: isBundle ? BUNDLE_SHARE_CENTS : pkg ? pkg.amountCents : (session.amount_total ?? 0),
+    amountTotal: isBundle ? bundleDef.shareCents : pkg ? pkg.amountCents : (session.amount_total ?? 0),
     paymentIntentId: typeof session.payment_intent === 'string' ? session.payment_intent : null,
+    ...(finance ? { finance } : {}),
   });
   // null = another delivery of the same event got there first (concurrent retry).
   if (!row) return 'duplicate';

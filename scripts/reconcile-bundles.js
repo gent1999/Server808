@@ -1,4 +1,4 @@
-// Double Feature Bundle reconciliation (Cry808 side). Mirrors ServerHeat's
+// Bundle reconciliation (Cry808 side; Double Feature + Complete Press). Mirrors ServerHeat's
 // src/scripts/reconcileBundles.ts.
 //
 // Re-reads recent bundle Checkout Sessions FROM STRIPE (so the data is
@@ -17,7 +17,7 @@ import Stripe from "stripe";
 import pool from "../config/db.js";
 import { processStripeEvent, STRIPE_SOURCE } from "../utils/stripeWebhookCore.js";
 import { createPgWebhookStore, notifyCompleted } from "../routes/stripeWebhook.js";
-import { BUNDLE_KIND } from "../utils/bundle.js";
+import { bundleByKind, stripeFeeCents } from "../utils/bundle.js";
 import { stripeWebhookMode } from "../utils/stripeWebhookMode.js";
 
 export async function reconcileBundles({ stripe, db, apply = false, days = 14, notify = notifyCompleted, log = console.log }) {
@@ -28,13 +28,13 @@ export async function reconcileBundles({ stripe, db, apply = false, days = 14, n
 
   for await (const session of stripe.checkout.sessions.list({ created: { gte: since }, limit: 100 })) {
     const md = session.metadata || {};
-    if (md.bundle !== BUNDLE_KIND || md.source !== STRIPE_SOURCE) continue;
+    if (!bundleByKind(md.bundle) || md.source !== STRIPE_SOURCE) continue;
     if (session.status === 'open') { results.push({ session: session.id, outcome: 'still_open' }); continue; }
     const type = session.status === 'complete' ? 'checkout.session.completed' : 'checkout.session.expired';
     const row = await store.find(String(md.submission_id)).catch(() => null);
     let outcome;
     if (apply) {
-      outcome = await processStripeEvent({ id: `reconcile_${session.id}`, type, data: { object: session } }, { store, notifyCompleted: notify });
+      outcome = await processStripeEvent({ id: `reconcile_${session.id}`, type, data: { object: session } }, { store, notifyCompleted: notify, feeCents: (s) => stripeFeeCents(stripe, s) });
     } else {
       const want = type === 'checkout.session.completed' ? 'completed' : 'abandoned';
       outcome = !row ? 'MISSING_ROW' : row.payment_status === want || (want === 'abandoned' && row.payment_status === 'completed') ? 'in_sync' : `WOULD_UPDATE ${row.payment_status} -> ${want}`;

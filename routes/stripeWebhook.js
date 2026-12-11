@@ -5,6 +5,7 @@ import {
   sendPackageOwnerNotification, sendPackageCustomerConfirmation,
 } from "../utils/email.js";
 import { processStripeEvent } from "../utils/stripeWebhookCore.js";
+import { COMPLETE_PRESS_REF, stripeFeeCents } from "../utils/bundle.js";
 import { stripeWebhookMode } from "../utils/stripeWebhookMode.js";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
@@ -32,6 +33,7 @@ export function createPgWebhookStore(db) {
     },
 
     async markCompleted(match, data) {
+      if (data.finance) return markCompletedWithFinance(db, match, data);
       const { rows } = await db.query(
         `UPDATE music_submissions
            SET payment_status = 'completed',
@@ -63,7 +65,48 @@ export function createPgWebhookStore(db) {
   };
 }
 
+// Complete Press (utils/bundle.js): the row update and this business's finance
+// entry (Cry808 hub, source "pluggpress.com") in ONE statement -- the entry is
+// inserted only when the conditional UPDATE changed the row, so retries and
+// duplicate deliveries can never add a second one.
+const cents = (c) => (Math.round(Number(c) || 0) / 100).toFixed(2);
+async function markCompletedWithFinance(db, match, data) {
+  const f = data.finance;
+  const notes = `${f.bundleName}: Cry808 share $${cents(f.grossCents)} of $${cents(f.totalCents)} (one Stripe payment; Stripe fee split once across the three services; sales tax $${cents(f.taxCents)} collected separately, not revenue). Checkout ${match.sessionId}`;
+  const { rows } = await db.query(
+    `WITH u AS (
+       UPDATE music_submissions
+          SET payment_status = 'completed',
+              payment_amount = $1,
+              payment_id = $2,
+              stripe_session_id = $3,
+              updated_at = CURRENT_TIMESTAMP
+        WHERE id = $4
+          AND payment_status IS DISTINCT FROM 'completed'
+          AND (stripe_session_id = $3 OR ($5::boolean AND stripe_session_id IS NULL))
+        RETURNING *
+     ), e AS (
+       INSERT INTO revenue_entries (date, source_id, article_title, client_name, gross_amount, fee_amount, net_amount,
+                                    payment_status, payout_status, notes, site)
+       SELECT CURRENT_DATE,
+              (SELECT id FROM revenue_sources WHERE site = 'cry808' AND lower(name) = 'pluggpress.com' ORDER BY id LIMIT 1),
+              u.title, u.artist_name, $6::numeric, $7::numeric, $6::numeric - $7::numeric, 'paid', 'not_ready', $8, 'cry808'
+         FROM u
+       RETURNING id
+     )
+     SELECT u.*, (SELECT id FROM e) AS finance_entry_id FROM u`,
+    [data.amountTotal, data.paymentIntentId, match.sessionId, match.id, match.allowMissingStoredSession,
+     cents(f.grossCents), cents(f.feeCents), notes]
+  );
+  return rows[0] || null;
+}
+
 export async function notifyCompleted(sub) {
+  if (sub.submission_type === 'bundle' && COMPLETE_PRESS_REF.test(String(sub.bundle_ref ?? ''))) {
+    // Complete Press: ServerPress (PluggPress) sends the bundle's one customer
+    // confirmation and one internal notification -- it holds the Genius part.
+    return;
+  }
   // Must be awaited, not fire-and-forget -- on Vercel's serverless runtime the
   // function execution can freeze the instant the response is sent.
   if (sub.submission_type === 'bundle') {
@@ -102,7 +145,7 @@ export async function notifyCompleted(sub) {
 // events; "hold" still verifies the signature but only acknowledges valid
 // events -- no database writes, no emails -- while the Dell runs alongside the
 // old backend during migration.
-export function createStripeWebhookHandler({ constructEvent, store, notifyCompleted: notify, getMode = () => stripeWebhookMode() }) {
+export function createStripeWebhookHandler({ constructEvent, store, notifyCompleted: notify, feeCents = (session) => stripeFeeCents(stripe, session), getMode = () => stripeWebhookMode() }) {
   return async function stripeWebhookHandler(req, res) {
     let event;
     try {
@@ -119,7 +162,7 @@ export function createStripeWebhookHandler({ constructEvent, store, notifyComple
     }
 
     try {
-      const outcome = await processStripeEvent(event, { store, notifyCompleted: notify });
+      const outcome = await processStripeEvent(event, { store, notifyCompleted: notify, feeCents });
       if (outcome.startsWith('ignored_') && outcome !== 'ignored_event_type') {
         // IDs only -- no customer data in logs.
         console.warn(`Stripe webhook ${event.id} (${event.type}) acknowledged without changes: ${outcome}`);
